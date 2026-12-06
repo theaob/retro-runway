@@ -298,6 +298,42 @@ export function Board({ initialRetro, user }) {
     return () => observer.disconnect();
   }, [wide, retro.columns.length, view, retro.phase, retro.status]);
 
+  // Lanes sit side by side, so the page is as tall as the longest one. After a
+  // swipe settles on a shorter lane whose last note is above the screen, scroll
+  // the page up so that last note sits just above the dock.
+  useEffect(() => {
+    const lanesEl = lanesRef.current;
+    if (wide || !lanesEl) return undefined;
+    let lastIndex = Math.round(lanesEl.scrollLeft / (lanesEl.clientWidth || 1));
+    let timer = null;
+    const settle = () => {
+      clearTimeout(timer);
+      const index = Math.round(lanesEl.scrollLeft / (lanesEl.clientWidth || 1));
+      if (index === lastIndex) return;
+      lastIndex = index;
+      const lane = lanesEl.querySelectorAll('[data-lane]')[index];
+      const last = lane?.querySelector('.lane__notes')?.lastElementChild || lane;
+      if (!last) return;
+      const top = document.querySelector('.board-bar')?.getBoundingClientRect().bottom ?? 0;
+      const bottom = document.querySelector('.dock')?.getBoundingClientRect().top ?? window.innerHeight;
+      const rect = last.getBoundingClientRect();
+      if (rect.bottom > top) return; // still (partly) on screen — leave the page alone
+      // Bring its bottom up to the dock, but never push its top under the header
+      const delta = Math.min(rect.bottom - bottom + 16, rect.top - top - 8);
+      const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollBy({ top: Math.min(0, delta), behavior: smooth ? 'smooth' : 'auto' });
+    };
+    // scrollend where supported, a short debounce elsewhere (older Safari)
+    const onScroll = () => { clearTimeout(timer); timer = setTimeout(settle, 150); };
+    lanesEl.addEventListener('scroll', onScroll, { passive: true });
+    lanesEl.addEventListener('scrollend', settle);
+    return () => {
+      clearTimeout(timer);
+      lanesEl.removeEventListener('scroll', onScroll);
+      lanesEl.removeEventListener('scrollend', settle);
+    };
+  }, [wide, view, retro.phase, retro.status]);
+
   const dropOn = (columnId) => (e) => {
     e.preventDefault();
     setDragOverLane(null);
