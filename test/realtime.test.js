@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import http from 'node:http';
 import WebSocket from 'ws';
+import request from 'supertest';
 import { app, registerUser, createRetro } from './helpers.js';
 import { attachRealtime } from '../server/realtime.js';
+import { setBroadcast } from '../server/routes.js';
 
 describe('realtime (WebSocket)', () => {
   let server, realtime, url, retro;
@@ -97,5 +99,23 @@ describe('realtime (WebSocket)', () => {
     const code = closed(ws);
     for (let i = 0; i < 40; i++) ws.send(JSON.stringify({ type: 'typing', columnId: 'c' }));
     expect(await code).toBe(1008); // Policy Violation
+  });
+
+  it('tells the room when its retro is deleted', async () => {
+    setBroadcast(realtime.broadcast);
+    const session = await registerUser('realtime-deleter');
+    const doomed = await createRetro(session, 'Doomed Retro');
+    const ws = await connect();
+    const joined = nextMessage(ws);
+    ws.send(JSON.stringify({ type: 'join', retroId: doomed.id }));
+    await joined;
+
+    const message = nextMessage(ws);
+    await request(app).delete(`/api/retros/${doomed.id}`).set('Authorization', `Bearer ${session.token}`);
+    expect(await message).toEqual({ type: 'retro:deleted' });
+
+    ws.close();
+    await closed(ws);
+    setBroadcast(() => {});
   });
 });

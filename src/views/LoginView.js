@@ -71,7 +71,7 @@ export function LoginView({ startInRegister = false }) {
     try {
       const { token, user } = registering
         ? await api.register(username.trim(), password)
-        : await api.login(username.trim(), password);
+        : await api.login(username, password); // the server handles stray spaces
       api.saveSession(token, user);
       if (user.must_change_password) {
         setPendingUser(user);

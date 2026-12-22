@@ -186,14 +186,16 @@ const RETRO_FINISHED_ERROR = { error: 'This retro has finished; it can no longer
 
 // POST /api/auth/login
 router.post('/auth/login', loginLimiter, (req, res) => {
-  // Matched exactly, not trimmed: accounts registered before usernames were
-  // trimmed may still carry surrounding spaces.
+  // Matched as typed first: accounts registered before usernames were
+  // trimmed may still carry surrounding spaces. Then trimmed, because phone
+  // keyboards like to add a space after a word.
   const { username, password } = req.body;
   if (typeof username !== 'string' || !username || typeof password !== 'string' || !password) {
     return res.status(400).json({ error: 'Username and password are required.' });
   }
 
-  const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+  const findUser = db.prepare('SELECT * FROM users WHERE username = ?');
+  const user = findUser.get(username) || findUser.get(username.trim());
   if (!user || !bcrypt.compareSync(password, user.password_hash)) {
     return res.status(401).json({ error: 'Incorrect username or password.' });
   }
@@ -545,6 +547,8 @@ router.delete('/retros/:id', requireAuth, (req, res) => {
   }
 
   db.prepare('DELETE FROM retros WHERE id = ?').run(req.params.id);
+  // Anyone still on the board is told it's gone
+  broadcast(req.params.id, { type: 'retro:deleted' });
   res.json({ success: true });
 });
 
@@ -555,13 +559,9 @@ router.put('/retros/:id/columns/:colId', requireAuth, (req, res) => {
   const name = cleanString(req.body.name, LIMITS.columnName);
   if (!name) return res.status(400).json({ error: `A column name is required (at most ${LIMITS.columnName} characters).` });
 
-  const isAdmin = req.user.role === 'admin';
-  const retro = db.prepare('SELECT created_by FROM retros WHERE id = ?').get(req.params.id);
-
-  if (!retro) return res.status(404).json({ error: 'Retro not found.' });
-  if (!isAdmin && retro.created_by !== req.user.id) {
-    return res.status(403).json({ error: "You don't have permission to edit this retro." });
-  }
+  const retro = loadRetroForFacilitator(req, res, "You don't have permission to edit this retro.");
+  if (!retro) return;
+  if (retro.status === 'finished') return res.status(409).json(RETRO_FINISHED_ERROR);
 
   const entryCount = db.prepare('SELECT COUNT(*) as count FROM entries WHERE retro_id = ?').get(req.params.id).count;
   if (entryCount > 0) {
@@ -587,12 +587,9 @@ router.post('/retros/:id/columns', requireAuth, (req, res) => {
   const name = cleanString(req.body.name, LIMITS.columnName);
   if (!name) return res.status(400).json({ error: `A column name is required (at most ${LIMITS.columnName} characters).` });
 
-  const isAdmin = req.user.role === 'admin';
-  const retro = db.prepare('SELECT created_by FROM retros WHERE id = ?').get(req.params.id);
-  if (!retro) return res.status(404).json({ error: 'Retro not found.' });
-  if (!isAdmin && retro.created_by !== req.user.id) {
-    return res.status(403).json({ error: "You don't have permission to edit this retro." });
-  }
+  const retro = loadRetroForFacilitator(req, res, "You don't have permission to edit this retro.");
+  if (!retro) return;
+  if (retro.status === 'finished') return res.status(409).json(RETRO_FINISHED_ERROR);
 
   const entryCount = db.prepare('SELECT COUNT(*) as count FROM entries WHERE retro_id = ?').get(req.params.id).count;
   if (entryCount > 0) {
@@ -603,23 +600,22 @@ router.post('/retros/:id/columns', requireAuth, (req, res) => {
   if (columnCount >= LIMITS.columnsPerRetro) {
     return res.status(400).json({ error: `A retro can have at most ${LIMITS.columnsPerRetro} columns.` });
   }
+  // After the highest one, not the count: deleting a column leaves a gap
+  const sortOrder = db.prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 as next FROM columns WHERE retro_id = ?').get(req.params.id).next;
   const columnId = randomUUID();
   db.prepare('INSERT INTO columns (id, retro_id, name, sort_order) VALUES (?, ?, ?, ?)')
-    .run(columnId, req.params.id, name, columnCount);
+    .run(columnId, req.params.id, name, sortOrder);
 
-  const column = { id: columnId, retro_id: req.params.id, name, sort_order: columnCount, entries: [] };
+  const column = { id: columnId, retro_id: req.params.id, name, sort_order: sortOrder, entries: [] };
   broadcast(req.params.id, { type: 'column:added', column });
   res.status(201).json(column);
 });
 
 // DELETE /api/retros/:id/columns/:colId  — remove a column (admin or owner only)
 router.delete('/retros/:id/columns/:colId', requireAuth, (req, res) => {
-  const isAdmin = req.user.role === 'admin';
-  const retro = db.prepare('SELECT created_by FROM retros WHERE id = ?').get(req.params.id);
-  if (!retro) return res.status(404).json({ error: 'Retro not found.' });
-  if (!isAdmin && retro.created_by !== req.user.id) {
-    return res.status(403).json({ error: "You don't have permission to edit this retro." });
-  }
+  const retro = loadRetroForFacilitator(req, res, "You don't have permission to edit this retro.");
+  if (!retro) return;
+  if (retro.status === 'finished') return res.status(409).json(RETRO_FINISHED_ERROR);
 
   const columnCount = db.prepare('SELECT COUNT(*) as count FROM columns WHERE retro_id = ?').get(req.params.id).count;
   if (columnCount <= 1) return res.status(400).json({ error: 'A retro needs at least one column.' });
@@ -673,6 +669,7 @@ router.put('/retros/:id/entries/:entryId', requireAuth, (req, res) => {
 
   const retro = loadRetroForFacilitator(req, res, "You don't have permission to edit this note.");
   if (!retro) return;
+  if (retro.status === 'finished') return res.status(409).json(RETRO_FINISHED_ERROR);
 
   const existing = db.prepare('SELECT * FROM entries WHERE id = ? AND retro_id = ?').get(req.params.entryId, req.params.id);
   if (!existing) return res.status(404).json({ error: 'Note not found.' });
@@ -696,6 +693,7 @@ router.put('/retros/:id/entries/:entryId/move', requireAuth, (req, res) => {
 
   const retro = loadRetroForFacilitator(req, res, "You don't have permission to move this note.");
   if (!retro) return;
+  if (retro.status === 'finished') return res.status(409).json(RETRO_FINISHED_ERROR);
 
   const targetColumn = db.prepare('SELECT id FROM columns WHERE id = ? AND retro_id = ?').get(column_id, req.params.id);
   if (!targetColumn) return res.status(400).json({ error: "The target column doesn't belong to this retro." });
@@ -715,12 +713,9 @@ router.put('/retros/:id/entries/:entryId/move', requireAuth, (req, res) => {
 
 // DELETE /api/retros/:id/entries/:entryId  — delete entry (admin or retro owner)
 router.delete('/retros/:id/entries/:entryId', requireAuth, (req, res) => {
-  const isAdmin = req.user.role === 'admin';
-  const retro = db.prepare('SELECT created_by FROM retros WHERE id = ?').get(req.params.id);
-  if (!retro) return res.status(404).json({ error: 'Retro not found.' });
-  if (!isAdmin && retro.created_by !== req.user.id) {
-    return res.status(403).json({ error: "You don't have permission to delete this note." });
-  }
+  const retro = loadRetroForFacilitator(req, res, "You don't have permission to delete this note.");
+  if (!retro) return;
+  if (retro.status === 'finished') return res.status(409).json(RETRO_FINISHED_ERROR);
 
   const entry = db.prepare('SELECT * FROM entries WHERE id = ? AND retro_id = ?').get(req.params.entryId, req.params.id);
   if (!entry) return res.status(404).json({ error: 'Note not found.' });
@@ -851,6 +846,7 @@ router.put('/retros/:id/focus', requireAuth, (req, res) => {
   if (entryId !== null && typeof entryId !== 'string') return res.status(400).json({ error: 'Invalid entry_id.' });
   const retro = loadRetroForFacilitator(req, res, "You don't have permission to run this retro.");
   if (!retro) return;
+  if (retro.status === 'finished') return res.status(409).json(RETRO_FINISHED_ERROR);
   if (notesHidden(retro)) return res.status(409).json({ error: "A note can't be put in focus before notes are revealed." });
   if (entryId && !db.prepare('SELECT id FROM entries WHERE id = ? AND retro_id = ?').get(entryId, retro.id)) {
     return res.status(404).json({ error: 'Note not found.' });

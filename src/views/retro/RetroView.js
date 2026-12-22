@@ -52,6 +52,17 @@ export function RetroView({ retroId }) {
 
   if (state.loading) return html`<main class="page" id="main"><${Spinner} label="Loading retro…" /></main>`;
 
+  if (state.deleted) {
+    return html`
+      <main class="page" id="main">
+        <${EmptyState} icon="trash" title="This retro was deleted"
+          action=${html`<${LinkButton} variant="primary" href=${user ? '#/app' : '#/'} icon="arrow-left">${user ? 'Back to my retros' : 'Back to home'}<//>`}>
+          Its notes and votes are gone, so there's nothing left to show here.
+        <//>
+      </main>
+    `;
+  }
+
   if (state.error) {
     return html`
       <main class="page" id="main">
@@ -67,5 +78,5 @@ export function RetroView({ retroId }) {
     return html`<${JoinGate} retro=${state.retro} onJoin=${() => { markJoined(retroId); setJoined(true); }} />`;
   }
 
-  return html`<${Board} initialRetro=${state.retro} user=${user} />`;
+  return html`<${Board} initialRetro=${state.retro} user=${user} onDeleted=${() => setState({ deleted: true })} />`;
 }
