@@ -7,6 +7,7 @@
  *     onColumnRenamed: ({ columnId, name }) => {},
  *     onPresenceUpdate: (users) => {},      // users: array of (name | null)
  *     onTyping: (columnId) => {},      // someone else is typing there (never who)
+ *     onRetroDeleted: () => {},
  *     onPhase: ({ phase, focusEntryId }) => {},
  *     onFocus: (entryId) => {},
  *     onTimer: ({ endsAt, serverNow }) => {},
@@ -77,6 +78,9 @@ export function createRetroSocket(retroId, displayName, handlers = {}) {
             break;
           case 'retro:status_changed':
             handlers.onStatusChanged?.(msg.status);
+            break;
+          case 'retro:deleted':
+            handlers.onRetroDeleted?.();
             break;
           case 'presence:update':
             handlers.onPresenceUpdate?.(msg.users);

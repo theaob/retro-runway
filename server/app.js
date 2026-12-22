@@ -79,6 +79,8 @@ app.use((err, _req, res, next) => {
   // Thrown by express.json(): malformed JSON, or a body over its size limit
   if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON.' });
   if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Request too large.' });
+  // Malformed percent-encoding in the URL (e.g. /s/%)
+  if (err instanceof URIError) return res.status(400).json({ error: 'Invalid address.' });
   console.error(err);
   res.status(500).json({ error: 'Something went wrong on the server.' });
 });

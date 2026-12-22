@@ -11,6 +11,11 @@ import { UsersView } from './views/UsersView.js';
 import { AccountView } from './views/AccountView.js';
 import { RetroView } from './views/retro/RetroView.js';
 
+function decodeId(value) {
+  // A mangled link (stray %) should end at "Retro not found", not a blank page
+  try { return decodeURIComponent(value); } catch { return value; }
+}
+
 /**
  * Hash router:
  * #/           → Public landing page (signed-in visitors go to #/app)
@@ -23,7 +28,7 @@ import { RetroView } from './views/retro/RetroView.js';
  */
 function resolve(hash, user) {
   const retroMatch = hash.match(/^#\/retro\/([^/?]+)/);
-  if (retroMatch) return { view: 'retro', retroId: decodeURIComponent(retroMatch[1]) };
+  if (retroMatch) return { view: 'retro', retroId: decodeId(retroMatch[1]) };
 
   // An account still on a default password stays on the login page (which
   // shows the forced password-change prompt) until it's changed — the

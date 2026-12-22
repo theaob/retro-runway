@@ -1,4 +1,18 @@
 /**
+ * A random UUID (v4). crypto.randomUUID() only exists on https and
+ * localhost; over plain http (e.g. a server reached by its LAN address)
+ * it's built from getRandomValues(), which works everywhere.
+ */
+export function randomId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+}
+
+/**
  * A persistent, anonymous identity for this browser, used so the server can
  * enforce per-retro vote limits for guests who aren't logged in, and show
  * each person their own notes while a staged retro hides everyone else's.
@@ -8,7 +22,7 @@
 export function getParticipantId() {
   let id = localStorage.getItem('retro_participant_id');
   if (!id) {
-    id = crypto.randomUUID();
+    id = randomId();
     localStorage.setItem('retro_participant_id', id);
   }
   return id;

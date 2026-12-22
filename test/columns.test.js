@@ -130,4 +130,16 @@ describe('column CRUD', () => {
       .set('Authorization', `Bearer ${owner.token}`);
     expect(deleteRes.status).toBe(200);
   });
+
+  it('adds a column at the end even after earlier ones were deleted', async () => {
+    const board = await createRetro(owner, 'Column Order Retro', ['A', 'B', 'C']);
+    const { columns } = (await request(app).get(`/api/retros/${board.id}`)).body;
+    for (const col of columns.slice(0, 2)) {
+      await request(app).delete(`/api/retros/${board.id}/columns/${col.id}`).set('Authorization', `Bearer ${owner.token}`);
+    }
+    await request(app).post(`/api/retros/${board.id}/columns`).set('Authorization', `Bearer ${owner.token}`).send({ name: 'New' });
+
+    const after = await request(app).get(`/api/retros/${board.id}`);
+    expect(after.body.columns.map(c => c.name)).toEqual(['C', 'New']);
+  });
 });

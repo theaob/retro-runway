@@ -30,7 +30,7 @@ async function request(url, options = {}) {
       if (user) api.saveSession(token, { ...user, must_change_password: true });
       window.location.hash = '#/login';
     }
-    throw new Error(err.error || 'Request failed.');
+    throw Object.assign(new Error(err.error || 'Request failed.'), { status: res.status });
   }
   return res.json();
 }
@@ -76,7 +76,7 @@ export const api = {
   createRetro: (title, columns, maxVotes, staged = false) => request('/retros', {
     method: 'POST', body: JSON.stringify({ title, columns, max_votes: maxVotes, staged })
   }),
-  getRetro: (id) => request(`/retros/${id}?participant_id=${getParticipantId()}`),
+  getRetro: (id) => request(`/retros/${encodeURIComponent(id)}?participant_id=${getParticipantId()}`),
   deleteRetro: (id) => request(`/retros/${id}`, { method: 'DELETE' }),
 
   // Columns

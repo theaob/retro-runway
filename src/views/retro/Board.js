@@ -30,7 +30,7 @@ const STAGE_HINTS = {
   discussing: 'Notes are discussed in order of votes.'
 };
 
-export function Board({ initialRetro, user }) {
+export function Board({ initialRetro, user, onDeleted }) {
   const [retro, dispatch] = useReducer(retroReducer, initialRetro, initialRetroState);
   const [connected, setConnected] = useState(false);
   const [presence, setPresence] = useState([]);
@@ -51,6 +51,7 @@ export function Board({ initialRetro, user }) {
   // gets both its own API response and the WebSocket echo. Whether to play
   // it on opening an already-finished retro is decided by the effect below.
   const endingPlayed = useRef(false);
+  const cancelPendingEnding = useRef(null);
   const wide = useMediaQuery('(min-width: 768px)');
 
   const staged = !!retro.phase;
@@ -75,33 +76,60 @@ export function Board({ initialRetro, user }) {
   // A new stage starts on its own screen again
   useEffect(() => { setView('stage'); }, [retro.phase, retro.status]);
 
+  /** Reloads the board; resolves to whether it worked. */
   const refetch = async () => {
     try {
       dispatch({ type: 'refresh', retro: await api.getRetro(retro.id) });
-    } catch {
-      // stale data is better than no data
+      return true;
+    } catch (err) {
+      // Deleted while we were disconnected. Otherwise stale data is better
+      // than no data.
+      if (err.status === 404) { onDeleted(); return true; }
+      return false;
     }
+  };
+
+  // A reopened retro gets a new ending. Also drops one still waiting for a
+  // background tab to be looked at.
+  const resetEnding = () => {
+    endingPlayed.current = false;
+    cancelPendingEnding.current?.();
+  };
+
+  // After the animation: load the summary. If that fails, still leave the
+  // live board, and keep trying for the final notes and votes.
+  const showSummary = async (attemptsLeft = 5) => {
+    if (!endingPlayed.current || await refetch()) return;
+    if (!endingPlayed.current) return; // reopened meanwhile
+    dispatch({ type: 'status', status: 'finished' });
+    if (attemptsLeft > 0) setTimeout(() => showSummary(attemptsLeft - 1), 3000);
   };
 
   // Plays the retro-end animation once per finish, then loads the summary.
   // A finish that arrives while the page is in the background waits until
-  // it's looked at again, so the animation isn't played to nobody.
+  // it's looked at again, so the animation isn't played to nobody. It only
+  // counts as seen once it starts: a tab closed before that replays it.
   const playEnding = () => {
     if (endingPlayed.current) return;
     endingPlayed.current = true;
-    setEndingSeen(retro.id, true);
     const start = () => {
+      setEndingSeen(retro.id, true);
       announce('Retro finished.');
-      playRetroEndAnimation(refetch);
+      playRetroEndAnimation(() => showSummary());
     };
     if (!document.hidden) { start(); return; }
     const onVisible = () => {
       if (document.hidden) return;
-      document.removeEventListener('visibilitychange', onVisible);
+      cancelPendingEnding.current?.();
       start();
     };
     document.addEventListener('visibilitychange', onVisible);
+    cancelPendingEnding.current = () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      cancelPendingEnding.current = null;
+    };
   };
+  useEffect(() => () => cancelPendingEnding.current?.(), []);
 
   // People often add their notes and leave. Remember that this browser was
   // on the retro while it ran; if it has finished since, play the ending
@@ -111,7 +139,10 @@ export function Board({ initialRetro, user }) {
   useEffect(() => {
     if (retro.status !== 'finished') {
       markOnRetro(retro.id);
-      setEndingSeen(retro.id, false); // a reopened retro gets a new ending
+      setEndingSeen(retro.id, false);
+      // Here too, not just on the socket event: the reopening may have
+      // happened while we were disconnected
+      resetEnding();
     } else if (wasOnRetro(retro.id) && !hasSeenEnding(retro.id)) {
       playEnding();
     }
@@ -142,11 +173,12 @@ export function Board({ initialRetro, user }) {
         if (status === 'finished') {
           playEnding();
         } else {
-          endingPlayed.current = false;
+          resetEnding();
           dispatch({ type: 'status', status });
           refetch();
         }
       },
+      onRetroDeleted() { onDeleted(); },
       onPhase({ phase, focusEntryId }) {
         dispatch({ type: 'phase', phase, focusEntryId });
         announce(`${stageLabel(phase)} stage started.`);
@@ -245,7 +277,7 @@ export function Board({ initialRetro, user }) {
     if (!ok) return;
     await guard(async () => {
       await api.updateRetroStatus(retro.id, 'active');
-      endingPlayed.current = false;
+      resetEnding();
       setSheetOpen(false);
       await refetch();
     });
